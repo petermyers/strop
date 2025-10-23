@@ -1,0 +1,13 @@
+src/
+tst/
+perf/
+tsconfig.json
+tsup.config.ts
+tsdown.config.ts
+.yarn/
+.yarnrc.yml
+*.test.ts
+*.spec.ts
+.github/
+.vscode/
+.idea/

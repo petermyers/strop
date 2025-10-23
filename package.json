@@ -1,4 +1,60 @@
 {
-  "name": "templates",
-  "packageManager": "yarn@4.4.1"
+  "name": "strop",
+  "version": "0.1.0",
+  "description": "A modern TypeScript stream operations library",
+  "license": "MIT",
+  "type": "module",
+  "keywords": [
+    "stream",
+    "streams",
+    "reactive",
+    "async",
+    "typescript",
+    "functional",
+    "lazy",
+    "result",
+    "error-handling"
+  ],
+  "author": "Peter Myers",
+  "packageManager": "yarn@4.10.3",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    },
+    "./core": {
+      "import": "./dist/core.js",
+      "types": "./dist/core.d.ts"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsdown",
+    "dev": "tsdown --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "perf": "tsx perf/run-all.ts",
+    "perf:basic": "tsx perf/basic-operations.ts",
+    "perf:memory": "node --expose-gc --loader tsx perf/memory-usage.ts",
+    "clean": "rm -rf dist",
+    "prepublishOnly": "yarn clean && yarn build"
+  },
+  "devDependencies": {
+    "@types/highland": "^2.13.0",
+    "@types/node": "^24.9.1",
+    "highland": "^2.13.5",
+    "tsdown": "^0.15.9",
+    "tsx": "^4.20.6",
+    "typescript": "^5.3.0",
+    "vitest": "^4.0.1"
+  },
+  "engines": {
+    "node": ">=20.19"
+  }
 }
