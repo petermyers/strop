@@ -24,6 +24,8 @@ jobs:
         name: Enable Corepack
       - run: yarn install --frozen-lockfile
         name: Yarn Install
+      - run: yarn typecheck
+        name: Type Check
       - run: yarn test
         name: Test
       - run: |
