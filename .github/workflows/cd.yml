@@ -24,7 +24,7 @@ jobs:
         name: Yarn Install
       - run: yarn test
         name: Test
-      - run: yarn publish
+      - run: yarn npm publish
         name: Publish
         env:
           NODE_AUTH_TOKEN: ${{secrets.NODE_AUTH_TOKEN}}
