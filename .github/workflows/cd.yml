@@ -38,7 +38,7 @@ jobs:
       - run: yarn build
         name: Build
       - run: |
-          yarn npm publish
+          npm publish
         name: Publish
       - uses: sergeysova/jq-action@v2
         name: Derive Version
