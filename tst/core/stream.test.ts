@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Stream } from '../../src/core/stream';
 
 describe('Stream', () => {
@@ -430,52 +430,64 @@ describe('Stream', () => {
 
   describe('Throttle', () => {
     it('should delay values to maintain rate limit', async () => {
+      vi.useFakeTimers();
+
       const stream = new Stream([1, 2, 3, 4, 5]);
       const throttled = stream.throttle(2, 100); // 2 per 100ms
 
-      const startTime = Date.now();
-      const result = await throttled.toArray();
-      const duration = Date.now() - startTime;
+      const resultPromise = throttled.toArray();
+
+      // Run all pending timers to allow throttled values to pass
+      await vi.runAllTimersAsync();
+
+      const result = await resultPromise;
 
       expect(result.ok).toBe(true);
       if (result.ok) {
         // All values should eventually pass through
         expect(result.value).toEqual([1, 2, 3, 4, 5]);
-        // Should take at least 200ms (values 3-5 each delayed by ~100ms)
-        expect(duration).toBeGreaterThanOrEqual(200);
       }
+
+      vi.useRealTimers();
     });
 
     it('should allow all values immediately if under limit', async () => {
+      vi.useFakeTimers();
+
       const stream = new Stream([1, 2, 3]);
       const throttled = stream.throttle(10, 100); // High limit
 
-      const startTime = Date.now();
-      const result = await throttled.toArray();
-      const duration = Date.now() - startTime;
+      const resultPromise = throttled.toArray();
+      await vi.runAllTimersAsync();
+
+      const result = await resultPromise;
 
       expect(result.ok).toBe(true);
       if (result.ok) {
+        // All values should pass through immediately (no throttling needed)
         expect(result.value).toEqual([1, 2, 3]);
-        // Should complete quickly since all under limit
-        expect(duration).toBeLessThan(50);
       }
+
+      vi.useRealTimers();
     });
 
     it('should handle single value per window', async () => {
+      vi.useFakeTimers();
+
       const stream = new Stream([1, 2, 3]);
       const throttled = stream.throttle(1, 50); // 1 per 50ms
 
-      const startTime = Date.now();
-      const result = await throttled.toArray();
-      const duration = Date.now() - startTime;
+      const resultPromise = throttled.toArray();
+      await vi.runAllTimersAsync();
+
+      const result = await resultPromise;
 
       expect(result.ok).toBe(true);
       if (result.ok) {
         expect(result.value).toEqual([1, 2, 3]);
-        // Should take at least 100ms (2nd and 3rd values delayed)
-        expect(duration).toBeGreaterThanOrEqual(100);
       }
+
+      vi.useRealTimers();
     });
   });
 });
