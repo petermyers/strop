@@ -1,14 +1,10 @@
 name: CD
-
 on:
   workflow_dispatch:
-  # Only run if triggered manually
-  # push:
-  #   branches: [ main ]
 
 permissions:
-  id-token: write  # Required for OIDC
-  contents: write
+  id-token: write # npm trusted publishing (OIDC)
+  contents: write # create the GitHub release
 
 jobs:
   publish:
@@ -16,38 +12,34 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        name: Checkout
       - uses: actions/setup-node@v4
-        name: Setup Node
         with:
-          node-version: '20'
+          node-version: '26'
           registry-url: 'https://registry.npmjs.org'
-      # Ensure npm 11.5.1 or later is installed
-      - run: npm install -g npm@latest
-        name: Update npm
-      - run: corepack enable
-        name: Enable Corepack
-      - run: yarn install --frozen-lockfile
-        name: Yarn Install
-      - run: yarn typecheck
-        name: Type Check
-      - run: yarn test
-        name: Test
-      - run: yarn build
-        name: Build
-      - run: |
-          npm publish
-        name: Publish
-      - uses: sergeysova/jq-action@v2
-        name: Derive Version
+          cache: npm
+      - name: Check npm supports trusted publishing (>= 11.5.1)
+        run: |
+          npm --version
+          node -e "const [a,b,c]=process.argv[1].split('.').map(Number); if (a<11||(a===11&&(b<5||(b===5&&c<1)))) { console.error('npm too old for OIDC publishing'); process.exit(1) }" "$(npm --version)"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run coverage
+      - run: npm run docs
+      - run: npm run smoke # also leaves a fresh build in dist/
+      - name: Derive version and dist-tag
         id: version
-        with:
-          cmd: 'jq .version package.json -r'
-      - name: Create Tag and Release
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          # npm 11 requires an explicit tag for prerelease versions.
+          if [[ "$VERSION" == *-* ]]; then echo "tag=next" >> "$GITHUB_OUTPUT"; else echo "tag=latest" >> "$GITHUB_OUTPUT"; fi
+      - name: Publish
+        run: npm publish --tag "${{ steps.version.outputs.tag }}"
+      - name: Create tag and release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.version.outputs.value }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          gh release create "v${VERSION}" \
-            --title "Release ${VERSION}" \
-            --generate-notes
+          PRERELEASE=""
+          if [[ "$VERSION" == *-* ]]; then PRERELEASE="--prerelease"; fi
+          gh release create "v${VERSION}" --title "Release ${VERSION}" --generate-notes $PRERELEASE

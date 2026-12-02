@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>strop: lazy, typed streams for TypeScript</title>
+  <meta name="description" content="Lazy, typed, backpressured streams for TypeScript on Node 26+. Inspired by Highland.">
+  <style>{{style}}</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#">strop</a>
+    <span class="version">v{{version}}</span>
+    <nav class="links">
+      <a href="https://github.com/petermyers/strop">GitHub</a>
+      <a href="https://www.npmjs.com/package/strop">npm</a>
+    </nav>
+  </header>
+  <div class="layout">
+    <aside class="sidebar">
+      <details open>
+        <summary>Contents</summary>
+        <ul class="nav">
+          <li class="nav-section"><a href="#introduction">Introduction</a></li>
+          {{nav}}
+        </ul>
+      </details>
+      <script>
+        // The contents start collapsed on small screens; the sidebar is always expanded on wide ones.
+        if (matchMedia('(max-width: 800px)').matches) document.querySelector('.sidebar details').removeAttribute('open');
+      </script>
+    </aside>
+    <main>
+      <section id="introduction" class="intro">
+        {{intro}}
+      </section>
+      {{api}}
+    </main>
+  </div>
+</body>
+</html>

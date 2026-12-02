@@ -1,580 +1,226 @@
-# Examples
+Longer recipes that combine the operators above. Calls to outside services (SQS, S3, a
+database) are small stub functions marked "stand-in": replace them with your own code.
+Every example is typechecked when the docs are built.
 
-Real-world examples of using Strop in various scenarios.
+## Read a large file line by line
 
-## Table of Contents
+Node `Readable`s are read with backpressure, so this uses constant memory however large the
+file is. `lines` is a reusable custom operator written with
+[`consume`](#stream-consume): chunks can end mid-line, so it carries the remainder over.
 
-- [Data Processing](#data-processing)
-- [API Integration](#api-integration)
-- [File Processing](#file-processing)
-- [Data Transformation Pipelines](#data-transformation-pipelines)
-- [Error Handling Patterns](#error-handling-patterns)
-- [Concurrency Control](#concurrency-control)
+```ts
+import { createReadStream } from 'node:fs';
+import { strop, type Stream } from 'strop';
 
-## Data Processing
-
-### Processing CSV Data
-
-```typescript
-import { Stream } from 'strop';
-
-interface CSVRow {
-  name: string;
-  age: number;
-  city: string;
-}
-
-async function processCSV(rows: string[]) {
-  const result = await new Stream(rows)
-    .drop(1) // Skip header
-    .map(row => row.split(','))
-    .map(([name, age, city]) => ({
-      name,
-      age: parseInt(age),
-      city
-    }))
-    .filter(row => row.age >= 18)
-    .batch(100) // Process in batches of 100
-    .toArray();
-
-  return result;
-}
-```
-
-### Aggregating Data
-
-```typescript
-interface Sale {
-  product: string;
-  amount: number;
-  date: string;
-}
-
-async function aggregateSales(sales: Sale[]) {
-  const totalByProduct = await new Stream(sales)
-    .reduce(
-      new Map<string, number>(),
-      (acc, sale) => {
-        const current = acc.get(sale.product) || 0;
-        acc.set(sale.product, current + sale.amount);
-        return acc;
-      }
-    );
-
-  return totalByProduct;
-}
-```
-
-### Deduplication
-
-```typescript
-async function deduplicateIds(ids: number[]) {
-  const seen = new Set<number>();
-
-  const result = await new Stream(ids)
-    .filter(id => {
-      if (seen.has(id)) return false;
-      seen.add(id);
-      return true;
-    })
-    .toArray();
-
-  return result;
-}
-```
-
-## API Integration
-
-### Fetching Paginated Data
-
-```typescript
-import { Stream } from 'strop';
-
-interface User {
-  id: number;
-  name: string;
-  email: string;
-}
-
-async function fetchAllUsers(apiUrl: string) {
-  const pageSize = 100;
-  let page = 1;
-  let hasMore = true;
-
-  const users = new Stream<User>((push, next) => {
-    const fetchPage = async () => {
-      if (!hasMore) {
-        push({ type: 'nil' });
-        return;
-      }
-
-      try {
-        const response = await fetch(
-          `${apiUrl}/users?page=${page}&size=${pageSize}`
-        );
-        const data = await response.json();
-
-        if (data.users.length === 0) {
-          hasMore = false;
-          push({ type: 'nil' });
-          return;
-        }
-
-        data.users.forEach((user: User) => {
-          push({ type: 'value', value: user });
-        });
-
-        page++;
-        setTimeout(fetchPage, 100); // Rate limiting
-      } catch (error) {
-        push({ type: 'error', error: error as Error });
-      }
-    };
-
-    fetchPage();
+function lines(chunks: Stream<string>): Stream<string> {
+  let rest = '';
+  return chunks.consume<string>({
+    value(chunk, ctl) {
+      const parts = (rest + chunk).split('\n');
+      rest = parts.pop() ?? '';
+      for (const line of parts) ctl.push(line);
+      ctl.next();
+    },
+    end(ctl) {
+      if (rest) ctl.push(rest);
+      ctl.end();
+    },
   });
-
-  return users.toArray();
 }
+
+const total = await strop<string>(createReadStream('orders.csv', 'utf8'))
+  .through(lines)
+  .drop(1) // the header row
+  .map((line) => Number(line.split(',')[1]))
+  .filter((amount) => !Number.isNaN(amount))
+  .reduce(0, (sum, amount) => sum + amount)
+  .toPromise();
 ```
 
-### Parallel API Requests with Rate Limiting
+## Process an SQS batch in Lambda, reporting partial failures
 
-```typescript
-async function fetchUserDetails(userIds: number[]) {
-  const CONCURRENCY = 5;
+Handle up to 10 messages at a time, and report only the failed ones back to SQS so the
+rest are not retried. Failures are captured as [`Result`](#result) values, so a bad
+message never stops the batch.
 
-  const requests = new Stream(userIds)
-    .map(id => new Stream(
-      fetch(`/api/users/${id}`).then(r => r.json())
-    ));
+```ts
+import { err, ok, strop, toError } from 'strop';
 
-  const users = requests.parallel(CONCURRENCY);
+// The parts of the SQS event we use (the full types are in @types/aws-lambda).
+interface SQSRecord { messageId: string; body: string }
+interface SQSEvent { Records: SQSRecord[] }
 
-  return users.toArray();
+// Stand-in for your business logic, e.g. saving the order to a database.
+async function handleOrder(order: unknown): Promise<void> {
+  console.log('processing', order);
 }
-```
 
-### Retry Logic
-
-```typescript
-async function fetchWithRetry<T>(
-  url: string,
-  maxRetries = 3
-): Promise<T> {
-  const attempts = new Stream(Array.from({ length: maxRetries }, (_, i) => i))
-    .flatMap(attempt => {
-      return new Stream<T>(
-        fetch(url)
-          .then(r => r.json())
-          .catch(error => {
-            if (attempt < maxRetries - 1) {
-              console.log(`Retry ${attempt + 1}/${maxRetries}`);
-              throw error;
-            }
-            throw error;
-          })
-      );
+export async function handler(event: SQSEvent) {
+  const batchItemFailures = await strop(event.Records)
+    .map((record) =>
+      Promise.try(() => handleOrder(JSON.parse(record.body))).then(
+        () => ok(record.messageId),
+        (e) => err({ itemIdentifier: record.messageId, error: toError(e) }),
+      ),
+    )
+    .parallel(10)
+    .flatMap((result) => {
+      if (result.ok) return [];
+      console.error(result.error.itemIdentifier, result.error.error);
+      return [{ itemIdentifier: result.error.itemIdentifier }];
     })
-    .errors((error, push) => {
-      // Swallow intermediate errors, only fail on last
-      if (error.message.includes('Failed to fetch')) {
-        // Continue to next attempt
-        return;
-      }
-      push({ type: 'error', error });
-    });
+    .toArray();
 
-  const result = await attempts.toPromise();
-  if (!result.ok) throw result.error;
-  return result.value!;
+  return { batchItemFailures };
 }
 ```
 
-## File Processing
+## Paginate an API lazily
 
-### Reading Files Line by Line
+A [`Producer`](#producer) fetches one page per call, and only when more items are
+wanted, so `take(10)` stops fetching as soon as it has ten matches. (An async generator
+works just as well; the producer form suits callback-style APIs.)
 
-```typescript
-import { Stream } from 'strop';
-import { createReadStream } from 'fs';
-import { createInterface } from 'readline';
+```ts
+import { strop } from 'strop';
 
-async function processLogFile(filename: string) {
-  const fileStream = createReadStream(filename);
-  const rl = createInterface({
-    input: fileStream,
-    crlfDelay: Infinity
+interface Page { keys: string[]; nextToken?: string }
+
+// Stand-in for a paginated API such as S3's ListObjectsV2: 20 pages of 2 keys.
+async function listObjects(token?: string): Promise<Page> {
+  const page = Number(token ?? 0);
+  const keys = [`report-${page}.json`, `image-${page}.png`];
+  return page < 19 ? { keys, nextToken: String(page + 1) } : { keys };
+}
+
+function allKeys() {
+  let token: string | undefined;
+  return strop<string>(async (ctl) => {
+    const page = await listObjects(token);
+    for (const key of page.keys) ctl.push(key);
+    token = page.nextToken;
+    if (token) ctl.next();
+    else ctl.end();
   });
-
-  const lines = new Stream<string>((push, next) => {
-    rl.on('line', (line) => {
-      push({ type: 'value', value: line });
-    });
-
-    rl.on('close', () => {
-      push({ type: 'nil' });
-    });
-
-    rl.on('error', (error) => {
-      push({ type: 'error', error });
-      push({ type: 'nil' });
-    });
-  });
-
-  const errors = await lines
-    .filter(line => line.includes('ERROR'))
-    .map(line => {
-      const match = line.match(/\[(.*?)\] ERROR: (.*)/);
-      return match ? {
-        timestamp: match[1],
-        message: match[2]
-      } : null;
-    })
-    .compact()
-    .toArray();
-
-  return errors;
-}
-```
-
-### Processing Multiple Files
-
-```typescript
-import { Stream } from 'strop';
-import { readFile } from 'fs/promises';
-
-async function processMultipleFiles(filenames: string[]) {
-  const results = await new Stream(filenames)
-    .flatMap(filename =>
-      new Stream(readFile(filename, 'utf8'))
-    )
-    .map(content => JSON.parse(content))
-    .toArray();
-
-  return results;
-}
-```
-
-## Data Transformation Pipelines
-
-### ETL Pipeline
-
-```typescript
-import { pipeline, stream } from 'strop';
-
-interface RawData {
-  timestamp: string;
-  value: string;
 }
 
-interface ProcessedData {
-  date: Date;
-  value: number;
-  valid: boolean;
-}
-
-const validateAndTransform = pipeline<RawData, ProcessedData>(
-  // Extract
-  s => s.filter(d => d.timestamp && d.value),
-
-  // Transform
-  s => s.map(d => ({
-    date: new Date(d.timestamp),
-    value: parseFloat(d.value),
-    valid: true
-  })),
-
-  // Validate
-  s => s.map(d => ({
-    ...d,
-    valid: !isNaN(d.value) && d.value >= 0
-  })),
-
-  // Filter invalid
-  s => s.filter(d => d.valid)
-);
-
-async function processData(rawData: RawData[]) {
-  return validateAndTransform(stream(rawData)).toArray();
-}
-```
-
-### Data Enrichment
-
-```typescript
-interface Order {
-  id: number;
-  userId: number;
-  amount: number;
-}
-
-interface EnrichedOrder extends Order {
-  userName: string;
-  userEmail: string;
-}
-
-async function enrichOrders(orders: Order[]) {
-  const userCache = new Map<number, any>();
-
-  const enriched = await new Stream(orders)
-    .flatMap(async order => {
-      let user = userCache.get(order.userId);
-
-      if (!user) {
-        const response = await fetch(`/api/users/${order.userId}`);
-        user = await response.json();
-        userCache.set(order.userId, user);
-      }
-
-      return new Stream([{
-        ...order,
-        userName: user.name,
-        userEmail: user.email
-      }]);
-    })
-    .toArray();
-
-  return enriched;
-}
-```
-
-## Error Handling Patterns
-
-### Graceful Degradation
-
-```typescript
-interface DataPoint {
-  value: number;
-  source: string;
-}
-
-async function fetchFromMultipleSources(sources: string[]) {
-  const results = await new Stream(sources)
-    .flatMap(source =>
-      new Stream<DataPoint>(
-        fetch(source).then(r => r.json())
-      ).errors((error, push) => {
-        console.warn(`Failed to fetch from ${source}:`, error);
-        // Continue without this source
-        push({ type: 'nil' });
-      })
-    )
-    .toArray();
-
-  return results;
-}
-```
-
-### Error Recovery with Defaults
-
-```typescript
-async function fetchConfigWithDefaults() {
-  const defaultConfig = {
-    apiUrl: 'http://localhost:3000',
-    timeout: 5000,
-    retries: 3
-  };
-
-  const config = await new Stream(['/api/config'])
-    .flatMap(url =>
-      new Stream(fetch(url).then(r => r.json()))
-    )
-    .errors((error, push) => {
-      console.warn('Using default config:', error.message);
-      push({ type: 'value', value: defaultConfig });
-    })
-    .toPromise();
-
-  return config.ok ? config.value : defaultConfig;
-}
-```
-
-### Collecting Errors
-
-```typescript
-interface ProcessResult<T> {
-  successes: T[];
-  errors: Error[];
-}
-
-async function processWithErrorCollection<T, R>(
-  items: T[],
-  processor: (item: T) => R
-): Promise<ProcessResult<R>> {
-  const successes: R[] = [];
-  const errors: Error[] = [];
-
-  await new Stream(items)
-    .map(item => {
-      try {
-        return processor(item);
-      } catch (error) {
-        throw error;
-      }
-    })
-    .errors((error, push) => {
-      errors.push(error as Error);
-      // Don't push anything, just collect error
-    })
-    .each(result => {
-      successes.push(result);
-    });
-
-  return { successes, errors };
-}
-```
-
-## Concurrency Control
-
-### Batch Processing with Concurrency
-
-```typescript
-async function processBatchWithConcurrency<T, R>(
-  items: T[],
-  batchSize: number,
-  concurrency: number,
-  processor: (batch: T[]) => Promise<R[]>
-): Promise<R[]> {
-  const batches = new Stream(items)
-    .batch(batchSize)
-    .map(batch => new Stream(processor(batch)));
-
-  const results = await batches
-    .parallel(concurrency)
-    .toArray();
-
-  if (!results.ok) {
-    throw results.error;
-  }
-
-  return results.value.flat();
-}
-
-// Usage
-const processed = await processBatchWithConcurrency(
-  largeDataset,
-  100,  // Process 100 items at a time
-  5,    // Run 5 batches concurrently
-  async (batch) => {
-    return batch.map(item => processItem(item));
-  }
-);
-```
-
-### Rate-Limited API Calls
-
-```typescript
-class RateLimiter {
-  private queue: Array<() => void> = [];
-  private activeCount = 0;
-
-  constructor(
-    private maxConcurrent: number,
-    private delayMs: number
-  ) {}
-
-  async throttle<T>(fn: () => Promise<T>): Promise<T> {
-    while (this.activeCount >= this.maxConcurrent) {
-      await new Promise(resolve => this.queue.push(resolve));
-    }
-
-    this.activeCount++;
-
-    try {
-      const result = await fn();
-      await new Promise(resolve => setTimeout(resolve, this.delayMs));
-      return result;
-    } finally {
-      this.activeCount--;
-      const next = this.queue.shift();
-      if (next) next();
-    }
-  }
-}
-
-async function fetchWithRateLimit(urls: string[]) {
-  const limiter = new RateLimiter(5, 200); // 5 concurrent, 200ms delay
-
-  const results = await new Stream(urls)
-    .flatMap(url =>
-      new Stream(
-        limiter.throttle(() =>
-          fetch(url).then(r => r.json())
-        )
-      )
-    )
-    .toArray();
-
-  return results;
-}
-```
-
-### Chunked File Upload
-
-```typescript
-async function uploadFileInChunks(
-  file: File,
-  chunkSize: number = 1024 * 1024 // 1MB
-) {
-  const chunks: Blob[] = [];
-  for (let i = 0; i < file.size; i += chunkSize) {
-    chunks.push(file.slice(i, i + chunkSize));
-  }
-
-  const uploadProgress = await new Stream(chunks)
-    .map((chunk, index) => ({
-      chunk,
-      index,
-      total: chunks.length
-    }))
-    .flatMap(({ chunk, index, total }) =>
-      new Stream(
-        fetch('/upload', {
-          method: 'POST',
-          body: chunk,
-          headers: {
-            'Content-Range': `bytes ${index * chunkSize}-${(index + 1) * chunkSize - 1}/${file.size}`
-          }
-        }).then(r => r.json())
-      )
-    )
-    .scan(0, (uploaded, _) => uploaded + 1)
-    .each(uploaded => {
-      console.log(`Progress: ${uploaded}/${chunks.length}`);
-    });
-
-  return uploadProgress;
-}
-```
-
-## Performance Optimization
-
-### Memoization
-
-```typescript
-function memoize<T, R>(
-  fn: (arg: T) => R
-): (arg: T) => R {
-  const cache = new Map<T, R>();
-
-  return (arg: T) => {
-    if (cache.has(arg)) {
-      return cache.get(arg)!;
-    }
-    const result = fn(arg);
-    cache.set(arg, result);
-    return result;
-  };
-}
-
-const expensiveOperation = memoize((x: number) => {
-  // Expensive computation
-  return x * x;
-});
-
-const results = await new Stream([1, 2, 3, 2, 1, 3])
-  .map(expensiveOperation)
+const firstTenJson = await allKeys()
+  .filter((key) => key.endsWith('.json'))
+  .take(10)
   .toArray();
-// Only computes 1, 2, 3 once each
+```
+
+## Write in batches with bounded concurrency
+
+Many APIs take writes in batches (DynamoDB's `BatchWriteItem` takes 25). Group the
+records, write up to 4 batches at once, and count what was written. Reading pauses
+while the writes are busy, so memory stays bounded.
+
+```ts
+import { strop } from 'strop';
+
+interface Order { id: string; total: number }
+
+// Stand-in for a data source, e.g. a database cursor or a file of orders.
+async function* readOrders(): AsyncGenerator<Order> {
+  for (let i = 0; i < 1000; i++) yield { id: `order-${i}`, total: i % 7 };
+}
+
+// Stand-in for a batch write, e.g. DynamoDB BatchWriteItem. Returns how many were written.
+async function writeBatch(orders: Order[]): Promise<number> {
+  return orders.length;
+}
+
+const written = await strop(readOrders())
+  .filter((order) => order.total > 0)
+  .batch(25)
+  .map(writeBatch)
+  .parallel(4)
+  .reduce(0, (sum, n) => sum + n)
+  .toPromise();
+```
+
+## Read several files at once, keeping their order
+
+[`parallel`](#stream-parallel) reads up to 3 files at a time but emits their contents in
+the original order. Use [`merge`](#stream-merge) instead when order does not matter and
+you want results as soon as they are ready.
+
+```ts
+import { readFile } from 'node:fs/promises';
+import { strop } from 'strop';
+
+const paths = ['jan.log', 'feb.log', 'mar.log', 'apr.log'];
+
+const errorLines = await strop(paths)
+  .map((path) => strop(readFile(path, 'utf8')).flatMap((text) => text.split('\n')))
+  .parallel(3)
+  .filter((line) => line.includes('ERROR'))
+  .toArray();
+```
+
+## Turn events into a stream
+
+A producer that is never asked for more (no `ctl.next()`) is called once, and pushes as
+events arrive. `ctl.signal` removes the listeners if the consumer stops early. Event
+emitters cannot be paused, so events that arrive faster than they are read are buffered.
+
+```ts
+import { EventEmitter } from 'node:events';
+import { strop, type Stream } from 'strop';
+
+function fromEvents<T>(emitter: EventEmitter, event: string, endEvent = 'end'): Stream<T> {
+  return strop<T>((ctl) => {
+    const onValue = (value: T) => ctl.push(value);
+    const onError = (error: unknown) => ctl.error(error);
+    const onEnd = () => {
+      cleanup();
+      ctl.end();
+    };
+    const cleanup = () => {
+      emitter.off(event, onValue).off('error', onError).off(endEvent, onEnd);
+    };
+    emitter.on(event, onValue).on('error', onError).on(endEvent, onEnd);
+    ctl.signal.addEventListener('abort', cleanup);
+  });
+}
+
+const sensor = new EventEmitter();
+const firstHot = fromEvents<number>(sensor, 'reading')
+  .filter((celsius) => celsius > 30)
+  .take(1)
+  .toPromise(); // resolves with the first reading over 30, then removes the listeners
+sensor.emit('reading', 21);
+sensor.emit('reading', 34);
+await firstHot; // => 34
+```
+
+## Send one stream to two places
+
+[`fork`](#stream-fork) splits a stream so each branch can do something different, while
+the source is read only once. Forks share backpressure, so a slow branch (here, the
+archive) slows the reading rather than letting values pile up in memory. Start both
+branches together, with `Promise.all`.
+
+```ts
+import { strop } from 'strop';
+
+interface Reading { sensor: string; celsius: number }
+
+// Stand-in for a data source, e.g. an SQS batch or a file of readings.
+async function* readings(): AsyncGenerator<Reading> {
+  for (let i = 0; i < 100; i++) yield { sensor: `s${i % 3}`, celsius: 15 + (i % 20) };
+}
+
+// Stand-in for a write to storage, e.g. S3 PutObject.
+async function archive(batch: Reading[]): Promise<void> {
+  console.log(`archived ${batch.length} readings`);
+}
+
+const all = strop(readings());
+
+const archiving = all.fork().batch(50).map(archive).parallel(2).toArray();
+const hottest = all.fork().reduce(-Infinity, (max, r) => Math.max(max, r.celsius)).toPromise();
+
+const [, max] = await Promise.all([archiving, hottest]); // max => 34
 ```
