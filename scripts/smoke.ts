@@ -64,6 +64,22 @@ try {
     throw new Error(`Consumer failed to typecheck against the packed types:\n${(e as { stdout?: string }).stdout}`);
   }
 
+  // 2b. Older projects: TypeScript 5.x with "moduleResolution": "node", which ignores
+  // `exports` and needs the top-level `types` field.
+  writeFileSync(join(dir, 'legacy.ts'), `import { strop, type Stream } from 'strop';\nexport const s: Stream<number> = strop([1]);\n`);
+  writeFileSync(
+    join(dir, 'tsconfig.legacy.json'),
+    JSON.stringify({
+      compilerOptions: { module: 'commonjs', moduleResolution: 'node', target: 'es2022', strict: true, noEmit: true, lib: ['esnext'], types: ['node'], typeRoots: [join(ROOT, 'node_modules/@types')] },
+      files: ['legacy.ts'],
+    }),
+  );
+  try {
+    run(process.execPath, [join(ROOT, 'node_modules/ts5/bin/tsc'), '-p', 'tsconfig.legacy.json'], dir);
+  } catch (e) {
+    throw new Error(`Legacy (TS 5, moduleResolution node) consumer failed to typecheck:\n${(e as { stdout?: string }).stdout}`);
+  }
+
   // 3. Run it, with source maps on.
   const stack = run(process.execPath, ['--enable-source-maps', 'consumer.ts'], dir);
   const mapped = /node_modules\/strop\/src\/stream\.ts:\d+/.exec(stack);
@@ -82,7 +98,7 @@ try {
     }
   }
 
-  console.log(`Packed ${tarball}: consumer typechecks and runs; stack maps to ${mapped[0]}; ${maps} source maps resolve.`);
+  console.log(`Packed ${tarball}: consumer typechecks (also TS 5 legacy resolution) and runs; stack maps to ${mapped[0]}; ${maps} source maps resolve.`);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
