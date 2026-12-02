@@ -1,9 +1,9 @@
-/**
- * Main entry point for the library
- * Re-exports commonly used functionality
- */
+export { Stream, isStream, strop, type ErrorClass, type Flattened, type Replaced, type RunOptions, type Streamable } from './stream.ts';
+export type { Controller, Producer } from './sources/producer.ts';
+export type { ConsumeControl, Consumer } from './ops/consume.ts';
+export { ok, err, type Result, type Ok, type Err } from './result.ts';
+export { NonErrorThrown, toError } from './core/pull.ts';
+export * from './fp.ts';
 
-export * from './core/index.js'
-// export * from './utils/index.js'
-
-export const VERSION = '0.1.0'
+/** The pull protocol, for writing custom sources and operators (advanced). */
+export { END, Fault, Pending, type Item, type Pulled, type Source } from './core/pull.ts';
